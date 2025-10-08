@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <title>Simulasi WebAR: Gaya Listrik</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <style>
+        body { margin: 0; font-family: sans-serif; overflow: hidden; }
+        canvas { display: block; }
+        #ui-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            color: white;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.7);
+        }
+        .ui-panel {
+            position: absolute;
+            background-color: rgba(0, 0, 0, 0.6);
+            padding: 15px;
+            border-radius: 12px;
+            pointer-events: auto;
+            backdrop-filter: blur(5px);
+            -webkit-backdrop-filter: blur(5px);
+        }
+        #main-controls {
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+        }
+        #info-panel, #charge-editor {
+            top: 20px;
+            left: 20px;
+            max-width: calc(100% - 40px);
+        }
+        #charge-editor {
+            display: none; /* Sembunyi secara default */
+        }
+        .button {
+            background-color: #4A90E2;
+            color: white;
+            border: none;
+            padding: 12px 18px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: bold;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            transition: background-color 0.2s, transform 0.1s;
+        }
+        .button:active {
+            transform: scale(0.95);
+        }
+        .button.danger { background-color: #D0021B; }
+        .button.secondary { background-color: #777; }
+        #info-modal {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0,0,0,0.8);
+            display: none;
+            justify-content: center;
+            align-items: center;
+            pointer-events: auto;
+            z-index: 1000;
+        }
+        #info-content {
+            background: white;
+            color: #333;
+            padding: 25px;
+            border-radius: 15px;
+            max-width: 90%;
+            width: 400px;
+            text-align: center;
+        }
+        #info-content h2 { margin-top: 0; }
+        #info-content code {
+            display: block;
+            background: #f0f0f0;
+            padding: 15px;
+            border-radius: 8px;
+            margin: 15px 0;
+            font-size: 1.1em;
+        }
+        .slider-container {
+            margin-top: 10px;
+        }
+        .slider-container label {
+            display: block;
+            margin-bottom: 5px;
+            font-size: 14px;
+        }
+        input[type="range"] {
+            width: 100%;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Kontainer UI -->
+    <div id="ui-container">
+        <div id="main-controls" class="ui-panel">
+            <button id="add-charge-btn" class="button">Tambah Muatan</button>
+            <button id="reset-btn" class="button danger">Reset</button>
+            <button id="info-btn" class="button secondary">Info Rumus</button>
+        </div>
+
+        <div id="charge-editor" class="ui-panel">
+            <h4>Pengaturan Muatan</h4>
+            <div class="slider-container">
+                <label for="charge-slider">Besar Muatan (<span id="charge-value-label">1</span> μC)</label>
+                <input type="range" id="charge-slider" min="1" max="10" value="1" step="0.5">
+            </div>
+            <div style="display: flex; gap: 10px; margin-top: 15px;">
+                <button id="toggle-type-btn" class="button">Ubah Jenis</button>
+                <button id="delete-charge-btn" class="button danger">Hapus</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Info Rumus -->
+    <div id="info-modal">
+        <div id="info-content">
+            <h2>Hukum Coulomb</h2>
+            <p>Gaya listrik (F) antara dua muatan (q1 dan q2) yang terpisah sejauh (r) dihitung dengan rumus:</p>
+            <code>F = k ⋅ |q₁ ⋅ q₂| / r²</code>
+            <p>
+                <b>k</b> = 9 × 10⁹ N⋅m²/C²<br>
+                <b>q</b> = Muatan (Coulomb)<br>
+                <b>r</b> = Jarak (meter)
+            </p>
+            <button id="close-info-btn" class="button">Tutup</button>
+        </div>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+        // --- Variabel Global dan Konstanta ---
+        let camera, scene, renderer;
+        let controller;
+        let reticle; // Penanda posisi di dunia nyata
+        
+        const charges = []; // Array untuk menyimpan semua objek muatan
+        let selectedCharge = null; // Muatan yang sedang dipilih
+        const k = 8.99 * 1e9; // Konstanta Coulomb
+        const forceScaleFactor = 0.05; // Skala agar panah gaya terlihat bagus
+
+        // Material untuk muatan
+        const positiveMaterial = new THREE.MeshStandardMaterial({ color: 0xff0000, roughness: 0.3, metalness: 0.5 });
+        const negativeMaterial = new THREE.MeshStandardMaterial({ color: 0x0000ff, roughness: 0.3, metalness: 0.5 });
+        
+        // Geometri dasar
+        const sphereGeometry = new THREE.SphereGeometry(0.04, 32, 32);
+
+        // --- Elemen UI ---
+        const addChargeBtn = document.getElementById('add-charge-btn');
+        const resetBtn = document.getElementById('reset-btn');
+        const infoBtn = document.getElementById('info-btn');
+        const infoModal = document.getElementById('info-modal');
+        const closeInfoBtn = document.getElementById('close-info-btn');
+        const chargeEditorPanel = document.getElementById('charge-editor');
+        const chargeSlider = document.getElementById('charge-slider');
+        const chargeValueLabel = document.getElementById('charge-value-label');
+        const toggleTypeBtn = document.getElementById('toggle-type-btn');
+        const deleteChargeBtn = document.getElementById('delete-charge-btn');
+
+        init();
+        animate();
+
+        // --- Fungsi Inisialisasi ---
+        function init() {
+            const container = document.createElement('div');
+            document.body.appendChild(container);
+
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 20);
+
+            // Pencahayaan
+            const light = new THREE.HemisphereLight(0xffffff, 0xbbbbff, 3);
+            light.position.set(0.5, 1, 0.25);
+            scene.add(light);
+            const dirLight = new THREE.DirectionalLight(0xffffff, 3);
+            dirLight.position.set(0, 1, 1);
+            scene.add(dirLight);
+
+            // Setup Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true;
+            container.appendChild(renderer.domElement);
+            
+            // Tambahkan tombol AR
+            document.body.appendChild(ARButton.createButton(renderer, { requiredFeatures: ['hit-test'] }));
+
+            // Setup Controller (untuk interaksi tap)
+            controller = renderer.xr.getController(0);
+            controller.addEventListener('selectstart', onSelectStart);
+            controller.addEventListener('selectend', onSelectEnd);
+            scene.add(controller);
+            
+            // Setup Reticle (penanda)
+            reticle = new THREE.Mesh(
+                new THREE.RingGeometry(0.05, 0.06, 32).rotateX(-Math.PI / 2),
+                new THREE.MeshBasicMaterial({ color: 0xffffff })
+            );
+            reticle.matrixAutoUpdate = false;
+            reticle.visible = false;
+            scene.add(reticle);
+
+            // Event Listeners UI
+            addChargeBtn.addEventListener('click', addCharge);
+            resetBtn.addEventListener('click', resetScene);
+            infoBtn.addEventListener('click', () => { infoModal.style.display = 'flex'; });
+            closeInfoBtn.addEventListener('click', () => { infoModal.style.display = 'none'; });
+            
+            chargeSlider.addEventListener('input', (e) => {
+                if(selectedCharge) {
+                    selectedCharge.chargeValue = parseFloat(e.target.value);
+                    updateLabels();
+                }
+            });
+            toggleTypeBtn.addEventListener('click', () => {
+                if(selectedCharge) {
+                    selectedCharge.isPositive = !selectedCharge.isPositive;
+                    selectedCharge.mesh.material = selectedCharge.isPositive ? positiveMaterial : negativeMaterial;
+                    updateLabels();
+                }
+            });
+            deleteChargeBtn.addEventListener('click', () => {
+                if(selectedCharge) {
+                    removeCharge(selectedCharge);
+                    selectedCharge = null;
+                    chargeEditorPanel.style.display = 'none';
+                }
+            });
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        // --- Fungsi Logika Aplikasi ---
+        function createCharge(position, isPositive = true, chargeValue = 1.0) {
+            const group = new THREE.Group();
+            group.position.copy(position);
+
+            const mesh = new THREE.Mesh(sphereGeometry, isPositive ? positiveMaterial : negativeMaterial);
+            group.add(mesh);
+            
+            const chargeObject = {
+                threeGroup: group,
+                mesh: mesh,
+                isPositive: isPositive,
+                chargeValue: chargeValue, // dalam micro-Coulombs (10^-6 C)
+                forceArrows: [],
+                infoLabels: {}
+            };
+
+            // Membuat panah dan label untuk setiap muatan lain yang sudah ada
+            for(const other of charges) {
+                createInteractionElements(chargeObject, other);
+                createInteractionElements(other, chargeObject);
+            }
+            
+            // Label untuk nilai muatan itu sendiri
+            chargeObject.chargeLabel = makeTextSprite("", { fontsize: 24, fontface: "Arial", borderColor: { r: 0, g: 0, b: 0, a: 1.0 } });
+            chargeObject.chargeLabel.position.set(0, 0.08, 0);
+            group.add(chargeObject.chargeLabel);
+
+            charges.push(chargeObject);
+            scene.add(group);
+
+            return chargeObject;
+        }
+        
+        function addCharge() {
+            if (reticle.visible) {
+                const isPositive = Math.random() > 0.5;
+                const newCharge = createCharge(reticle.position, isPositive);
+                selectCharge(newCharge);
+            } else {
+                alert("Arahkan kamera ke permukaan datar terlebih dahulu.");
+            }
+        }
+        
+        function removeCharge(chargeToRemove) {
+            // Hapus dari scene
+            scene.remove(chargeToRemove.threeGroup);
+            
+            // Hapus elemen interaksi (panah, label) yang terhubung dengannya
+            charges.forEach(otherCharge => {
+                if (otherCharge !== chargeToRemove) {
+                    // Hapus panah dari otherCharge ke chargeToRemove
+                    const arrowKey = chargeToRemove.threeGroup.uuid;
+                    if (otherCharge.forceArrows[arrowKey]) {
+                        otherCharge.threeGroup.remove(otherCharge.forceArrows[arrowKey]);
+                        delete otherCharge.forceArrows[arrowKey];
+                    }
+                    // Hapus label
+                    if(otherCharge.infoLabels[arrowKey]) {
+                        scene.remove(otherCharge.infoLabels[arrowKey].distance);
+                        scene.remove(otherCharge.infoLabels[arrowKey].force);
+                        delete otherCharge.infoLabels[arrowKey];
+                    }
+                }
+            });
+
+            // Hapus charge dari array
+            const index = charges.indexOf(chargeToRemove);
+            if (index > -1) {
+                charges.splice(index, 1);
+            }
+        }
+
+
+        function createInteractionElements(chargeA, chargeB) {
+            // Panah gaya dari A ke B
+            const arrow = new THREE.ArrowHelper(new THREE.Vector3(1,0,0), new THREE.Vector3(0,0,0), 0.1, 0xff0000);
+            arrow.visible = false;
+            chargeA.threeGroup.add(arrow);
+            chargeA.forceArrows[chargeB.threeGroup.uuid] = arrow;
+
+            // Label Jarak dan Gaya (ditempatkan di tengah antara dua muatan)
+            const distanceLabel = makeTextSprite("", { fontsize: 20 });
+            distanceLabel.visible = false;
+            scene.add(distanceLabel);
+
+            const forceLabel = makeTextSprite("", { fontsize: 20 });
+            forceLabel.visible = false;
+            scene.add(forceLabel);
+            
+            chargeA.infoLabels[chargeB.threeGroup.uuid] = {
+                distance: distanceLabel,
+                force: forceLabel
+            };
+        }
+
+        function updatePhysicsAndVisuals() {
+            if (charges.length < 2) {
+                // Sembunyikan semua label interaksi jika muatan kurang dari 2
+                charges.forEach(c => {
+                    Object.values(c.infoLabels).forEach(labelGroup => {
+                        labelGroup.distance.visible = false;
+                        labelGroup.force.visible = false;
+                    });
+                     Object.values(c.forceArrows).forEach(arrow => arrow.visible = false);
+                });
+                return;
+            };
+
+            for (let i = 0; i < charges.length; i++) {
+                for (let j = i + 1; j < charges.length; j++) {
+                    const charge1 = charges[i];
+                    const charge2 = charges[j];
+
+                    const pos1 = charge1.threeGroup.position;
+                    const pos2 = charge2.threeGroup.position;
+
+                    const direction = new THREE.Vector3().subVectors(pos2, pos1);
+                    const distance = direction.length();
+                    direction.normalize();
+
+                    if (distance < 0.01) continue; // Hindari pembagian dengan nol
+
+                    // Hitung gaya Coulomb
+                    const q1 = (charge1.isPositive ? 1 : -1) * charge1.chargeValue * 1e-6; // konversi ke Coulomb
+                    const q2 = (charge2.isPositive ? 1 : -1) * charge2.chargeValue * 1e-6;
+                    const forceMagnitude = k * Math.abs(q1 * q2) / (distance * distance);
+                    
+                    const isRepulsive = (q1 * q2) > 0;
+                    
+                    // Update Panah
+                    updateArrow(charge1, charge2, direction, forceMagnitude, isRepulsive);
+                    updateArrow(charge2, charge1, direction.clone().negate(), forceMagnitude, isRepulsive);
+                    
+                    // Update Label
+                    const midPoint = new THREE.Vector3().addVectors(pos1, pos2).multiplyScalar(0.5);
+                    updateInfoLabels(charge1, charge2, midPoint, distance, forceMagnitude);
+                }
+            }
+            updateLabels();
+        }
+
+        function updateArrow(fromCharge, toCharge, direction, forceMagnitude, isRepulsive) {
+            const arrow = fromCharge.forceArrows[toCharge.threeGroup.uuid];
+            if (!arrow) return;
+
+            arrow.visible = true;
+            const arrowLength = Math.min(forceMagnitude * forceScaleFactor, 0.5); // Batasi panjang maks
+            const arrowDirection = isRepulsive ? direction.clone().negate() : direction;
+            
+            arrow.setDirection(arrowDirection);
+            arrow.setLength(arrowLength, 0.1, 0.05);
+            arrow.setColor(isRepulsive ? 0xff0000 : 0x00ff00); // Merah: tolak, Hijau: tarik
+        }
+
+        function updateInfoLabels(charge1, charge2, midPoint, distance, forceMagnitude) {
+             const labelGroup = charge1.infoLabels[charge2.threeGroup.uuid] || charge2.infoLabels[charge1.threeGroup.uuid];
+             if(!labelGroup) return;
+
+             // Jarak
+             labelGroup.distance.visible = true;
+             updateTextSprite(labelGroup.distance, `r = ${distance.toFixed(2)} m`);
+             labelGroup.distance.position.copy(midPoint);
+
+             // Gaya
+             labelGroup.force.visible = true;
+             updateTextSprite(labelGroup.force, `F = ${forceMagnitude.toExponential(2)} N`);
+             labelGroup.force.position.copy(midPoint).add(new THREE.Vector3(0, -0.05, 0));
+        }
+        
+        function updateLabels() {
+            charges.forEach(charge => {
+                const sign = charge.isPositive ? '+' : '-';
+                const text = `${sign}${charge.chargeValue.toFixed(1)} μC`;
+                updateTextSprite(charge.chargeLabel, text);
+
+                if (charge === selectedCharge) {
+                    chargeValueLabel.textContent = `${charge.chargeValue.toFixed(1)}`;
+                }
+            });
+        }
+        
+        function resetScene() {
+            while(charges.length > 0) {
+                removeCharge(charges[0]);
+            }
+            selectedCharge = null;
+            chargeEditorPanel.style.display = 'none';
+        }
+
+        // --- Fungsi Helper ---
+        function makeTextSprite(message, parameters) {
+            const fontface = parameters.hasOwnProperty("fontface") ? parameters["fontface"] : "Arial";
+            const fontsize = parameters.hasOwnProperty("fontsize") ? parameters["fontsize"] : 18;
+            const borderThickness = parameters.hasOwnProperty("borderThickness") ? parameters["borderThickness"] : 4;
+            const borderColor = parameters.hasOwnProperty("borderColor") ? parameters["borderColor"] : { r: 0, g: 0, b: 0, a: 1.0 };
+            const backgroundColor = parameters.hasOwnProperty("backgroundColor") ? parameters["backgroundColor"] : { r: 255, g: 255, b: 255, a: 0.8 };
+
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d');
+            context.font = "Bold " + fontsize + "px " + fontface;
+            const metrics = context.measureText(message);
+            const textWidth = metrics.width;
+
+            canvas.width = textWidth + borderThickness * 2;
+            canvas.height = fontsize + borderThickness * 2;
+            
+            context.font = "Bold " + fontsize + "px " + fontface;
+            context.fillStyle = `rgba(${backgroundColor.r},${backgroundColor.g},${backgroundColor.b},${backgroundColor.a})`;
+            context.strokeStyle = `rgba(${borderColor.r},${borderColor.g},${borderColor.b},${borderColor.a})`;
+            context.lineWidth = borderThickness;
+
+            roundRect(context, borderThickness / 2, borderThickness / 2, textWidth + borderThickness, fontsize + borderThickness, 6);
+            context.fillStyle = "rgba(0, 0, 0, 1.0)";
+            context.fillText(message, borderThickness, fontsize + borderThickness / 2);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            const spriteMaterial = new THREE.SpriteMaterial({ map: texture });
+            const sprite = new THREE.Sprite(spriteMaterial);
+            sprite.scale.set(0.2, 0.1, 1.0);
+            return sprite;
+        }
+
+        function updateTextSprite(sprite, message) {
+            const canvas = sprite.material.map.image;
+            const context = canvas.getContext('2d');
+            
+            context.clearRect(0, 0, canvas.width, canvas.height);
+
+            const parameters = { fontsize: 24, fontface: "Arial", borderThickness: 4, backgroundColor: { r: 255, g: 255, b: 255, a: 0.8 } };
+            const fontface = parameters.fontface;
+            const fontsize = parameters.fontsize;
+            const borderThickness = parameters.borderThickness;
+
+            context.font = "Bold " + fontsize + "px " + fontface;
+            const metrics = context.measureText(message);
+            const textWidth = metrics.width;
+            
+            canvas.width = textWidth + borderThickness * 2;
+            canvas.height = fontsize + borderThickness * 2;
+
+            context.font = "Bold " + fontsize + "px " + fontface;
+            context.fillStyle = `rgba(${parameters.backgroundColor.r},${parameters.backgroundColor.g},${parameters.backgroundColor.b},${parameters.backgroundColor.a})`;
+            context.strokeStyle = "rgba(0, 0, 0, 1.0)";
+            context.lineWidth = borderThickness;
+            
+            roundRect(context, borderThickness / 2, borderThickness / 2, textWidth + borderThickness, fontsize + borderThickness, 6);
+            context.fillStyle = "rgba(0, 0, 0, 1.0)";
+            context.fillText(message, borderThickness, fontsize + borderThickness);
+
+            sprite.material.map.needsUpdate = true;
+            sprite.scale.set(canvas.width/1000, canvas.height/1000, 1.0);
+        }
+
+        function roundRect(ctx, x, y, w, h, r) {
+            ctx.beginPath();
+            ctx.moveTo(x + r, y);
+            ctx.lineTo(x + w - r, y);
+            ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+            ctx.lineTo(x + w, y + h - r);
+            ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+            ctx.lineTo(x + r, y + h);
+            ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+            ctx.lineTo(x, y + r);
+            ctx.quadraticCurveTo(x, y, x + r, y);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+        }
+
+        function selectCharge(charge) {
+            if(selectedCharge) {
+                selectedCharge.mesh.scale.set(1,1,1); // Kembali ke ukuran normal
+            }
+            selectedCharge = charge;
+            if(selectedCharge) {
+                selectedCharge.mesh.scale.set(1.2, 1.2, 1.2); // Perbesar muatan terpilih
+                chargeEditorPanel.style.display = 'block';
+                chargeSlider.value = selectedCharge.chargeValue;
+                chargeValueLabel.textContent = selectedCharge.chargeValue.toFixed(1);
+            } else {
+                 chargeEditorPanel.style.display = 'none';
+            }
+        }
+        
+        // --- Event Handlers ---
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        let hitTestSource = null;
+        let hitTestSourceRequested = false;
+        let isDragging = false;
+        
+        function onSelectStart(event) {
+            const controller = event.target;
+
+            // Raycasting untuk mendeteksi apakah tap mengenai muatan
+            const raycaster = new THREE.Raycaster();
+            const tempMatrix = new THREE.Matrix4();
+            tempMatrix.identity().extractRotation(controller.matrixWorld);
+            raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+            raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+            
+            const chargeMeshes = charges.map(c => c.mesh);
+            const intersects = raycaster.intersectObjects(chargeMeshes);
+
+            if (intersects.length > 0) {
+                const intersectedMesh = intersects[0].object;
+                const chargeToSelect = charges.find(c => c.mesh === intersectedMesh);
+                if(chargeToSelect) {
+                    selectCharge(chargeToSelect);
+                    isDragging = true;
+                    controller.attach(selectedCharge.threeGroup); // Attach ke controller untuk drag
+                }
+            }
+        }
+        
+        function onSelectEnd() {
+            if (selectedCharge && isDragging) {
+                scene.attach(selectedCharge.threeGroup); // Lepas dari controller
+                isDragging = false;
+            }
+        }
+
+        // --- Loop Animasi ---
+        function animate() {
+            renderer.setAnimationLoop(render);
+        }
+
+        function render(timestamp, frame) {
+            if (frame) {
+                const referenceSpace = renderer.xr.getReferenceSpace();
+                const session = renderer.xr.getSession();
+
+                if (hitTestSourceRequested === false) {
+                    session.requestReferenceSpace('viewer').then(function (referenceSpace) {
+                        session.requestHitTestSource({ space: referenceSpace }).then(function (source) {
+                            hitTestSource = source;
+                        });
+                    });
+                    session.addEventListener('end', function () {
+                        hitTestSourceRequested = false;
+                        hitTestSource = null;
+                    });
+                    hitTestSourceRequested = true;
+                }
+
+                if (hitTestSource) {
+                    const hitTestResults = frame.getHitTestResults(hitTestSource);
+                    if (hitTestResults.length) {
+                        const hit = hitTestResults[0];
+                        reticle.visible = true;
+                        reticle.matrix.fromArray(hit.getPose(referenceSpace).transform.matrix);
+                    } else {
+                        reticle.visible = false;
+                    }
+                }
+            }
+            
+            // Panggil fungsi update fisika di setiap frame
+            updatePhysicsAndVisuals();
+
+            renderer.render(scene, camera);
+        }
+
+    </script>
+</body>
+</html>
